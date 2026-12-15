@@ -1,3 +1,4 @@
+import Capacity from './Capacity'
 
 import '../styles/summer-operations.css'
 
@@ -17,7 +18,7 @@ export default function SummerOperationsHomePage() {
 
         <p className="summer-operations-subtitle">
           Preview a possible summer custodial planning experience. The figures
-          below are sample data; schedules and scenarios are not yet saved here.
+          below are sample data; only the staffing estimate can be saved locally.
         </p>
 
         <div className="summer-operations-actions">
@@ -25,6 +26,7 @@ export default function SummerOperationsHomePage() {
         </div>
       </div>
 
+      <Capacity />
       <section className="summer-dashboard-grid">
         <div className="summer-card large-card">
           <div className="card-label">

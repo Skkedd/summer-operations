@@ -71,7 +71,18 @@ export function fleetArtifactLabel(reference) {
     `${reference?.sourceModule || 'Product'} artifact`
 }
 
-export async function loadFleetSnapshot(client, organizationId, calendarMonth = null) {
+export async function allPages(query) {
+  const rows = new Map()
+  for (let offset = 0; ; offset += 100) {
+    const page = unwrap(await query().order('id', { ascending: true }).range(offset,offset+99)) || []
+    const size = rows.size
+    for (const item of page) rows.set(item.id,item)
+    if (page.length < 100) return {data:[...rows.values()]}
+    if (rows.size === size) throw Error('Unable to advance activity history.')
+  }
+}
+
+export async function loadFleetSnapshot(client, organizationId, calendarMonth = null, summaryOnly = false) {
   requireOrganization(organizationId)
   const month = calendarMonth || (() => {
     const today = new Date()
@@ -86,27 +97,36 @@ export async function loadFleetSnapshot(client, organizationId, calendarMonth = 
   unwrap(await client.rpc('refresh_due_fleet_reminder_attention', {
     p_organization_id: organizationId,
   }))
-  const [messages, attention, events, reminders, recipients] = await Promise.all([
-    client.from('fleet_messages').select('id,organization_id,sender_id,recipient_id,body,artifact_ref,created_at,read_at')
-      .eq('organization_id', organizationId).order('created_at', { ascending: false }).limit(100),
-    client.from('fleet_attention').select('id,source_module,kind,source_id,title,target_path,artifact_ref,created_at,read_at')
-      .eq('organization_id', organizationId).order('created_at', { ascending: false }).limit(100),
-    client.from('fleet_calendar_events').select('id,owner_id,title,start_at,end_at,visibility,source_module,target_path,kind,artifact_ref,completed_at,dismissed_at')
+  const summary = client.rpc('fleet_activity_totals', { p_organization_id: organizationId })
+  const [messages, attention, events, reminders, recipients, result] = summaryOnly
+    ? [null, null, null, null, null, await summary] : await Promise.all([
+    allPages(() => client.from('fleet_messages').select('id,organization_id,sender_id,recipient_id,body,artifact_ref,created_at,read_at')
+      .eq('organization_id', organizationId).order('created_at', { ascending: false })),
+    allPages(() => client.from('fleet_attention').select('id,source_module,kind,source_id,title,target_path,artifact_ref,created_at,read_at')
+      .eq('organization_id', organizationId).order('created_at', { ascending: false })),
+    allPages(() => client.from('fleet_calendar_events').select('id,owner_id,title,start_at,end_at,visibility,source_module,target_path,kind,artifact_ref,completed_at,dismissed_at')
       .eq('organization_id', organizationId).gte('end_at', monthStart)
       .lt('start_at', nextMonth)
-      .order('start_at', { ascending: true }).limit(100),
-    client.from('fleet_calendar_events').select('id,owner_id,title,start_at,end_at,visibility,source_module,target_path,kind,artifact_ref,completed_at,dismissed_at')
+      .order('start_at', { ascending: true })),
+    allPages(() => client.from('fleet_calendar_events').select('id,owner_id,title,start_at,end_at,visibility,source_module,target_path,kind,artifact_ref,completed_at,dismissed_at')
       .eq('organization_id', organizationId).eq('kind', 'reminder')
       .is('completed_at', null).is('dismissed_at', null)
-      .order('start_at', { ascending: true }).limit(100),
+      .order('start_at', { ascending: true })),
     client.rpc('fleet_list_recipients', { p_organization_id: organizationId }),
+    summary,
   ])
+  const totals = unwrap(result)
+  if (!['messages', 'attention', 'due', 'pending'].every(key =>
+    Number.isSafeInteger(totals?.[key]) && totals[key] >= 0)) {
+    throw new Error('Activity totals unavailable')
+  }
+  if (summaryOnly) return { totals, messages: [], attention: [], events: [], recipients: [] }
   const eventRows = (unwrap(events) || []).filter(row => row.kind !== 'reminder' ||
     (!row.completed_at && !row.dismissed_at))
   const reminderRows = unwrap(reminders) || []
   const visibleEvents = [...new Map([...eventRows, ...reminderRows].map(row => [row.id, row])).values()]
     .sort((a, b) => a.start_at.localeCompare(b.start_at))
-  return { messages: unwrap(messages) || [], attention: unwrap(attention) || [],
+  return { totals, messages: unwrap(messages) || [], attention: unwrap(attention) || [],
     events: visibleEvents, recipients: unwrap(recipients) || [] }
 }
 
@@ -145,7 +165,7 @@ export async function loadFleetConversation(client, organizationId, userId, coll
   const rows = unwrap(await client.from('fleet_messages')
     .select('id,organization_id,sender_id,recipient_id,body,artifact_ref,created_at,read_at')
     .eq('organization_id', organizationId).or(pair)
-    .order('created_at', { ascending: false }).limit(100)) || []
+    .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(100)) || []
   return rows.reverse()
 }
 
@@ -217,4 +237,28 @@ export function makeMessageToAppAction(message, organizationId, recipientId,
 export function canDraftJournalFromMessage(message) {
   const artifact = message?.artifact_ref
   return !artifact || (artifact.sourceModule === 'journal' && artifact.type === 'entry')
+}
+
+// Polls share a pending read. A confirmed mutation starts a new generation.
+export function snapshotReader(load, commit, fail, settled) {
+  let generation = 0
+  let live = true
+  let pending
+  return {
+    read(force = false) {
+      if (!live) return
+      if (pending && !force) return pending
+      const ticket = ++generation
+      const latest = () => live && ticket === generation
+      pending = Promise.resolve().then(load).then(value => {
+        if (latest()) commit(value)
+      }).catch(error => {
+        if (latest()) fail(error)
+      }).finally(() => {
+        if (latest()) { pending = null; settled() }
+      })
+      return pending
+    },
+    close() { live = false },
+  }
 }
