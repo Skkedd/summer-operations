@@ -172,7 +172,7 @@ export interface PlatformModule {
   route?: string
   role?: string
   organizationId?: OrganizationId
-  accessSource?: 'user' | 'organization'
+  accessSource?: 'user' | 'organization' | 'server'
 }
 
 export interface FleetSessionResult {
@@ -209,7 +209,7 @@ export function resolveModuleAccess(input: {
   userAccess: { organization_id: string; module_key: string; role?: string; enabled: boolean }[]
   modules: PlatformModule[]
   isPlatformOwner?: boolean
-  assignmentMode?: 'compatibility' | 'explicit'
+  assignmentMode?: 'compatibility' | 'explicit' | 'server'
 }): PlatformModule[]
 export function planAssignmentBackfill(input: {
   memberships: { organization_id: string; user_id?: string | null; status: string }[]
@@ -324,3 +324,8 @@ export interface ExternalCalendarAdapter {
     endAt: string
   }): Promise<readonly ExternalCalendarEvent[]>
 }
+
+export function assignedModules<T extends {key:string;status:string}>(client:unknown,organizationId:string,modules:T[]):Promise<Array<T & {organizationId:string;accessSource:'server'}>>
+export function completeSignOut(action:()=>unknown,navigate:()=>void):Promise<boolean>
+export function snapshotReader<T>(load:()=>Promise<T>,commit:(value:T)=>void,fail:(error:unknown)=>void,settled:()=>void):{read(force?:boolean):Promise<void>|undefined;close():void}
+export function allPages<T extends {id:string}>(query:()=>unknown):Promise<{data:T[]}>

@@ -30,6 +30,15 @@ export function createFleetClient(createClient, url, anonKey) {
   })
 }
 
+export async function completeSignOut(action, navigate) {
+  try {
+    const result = await action()
+    if (!result || result.error || result.ok === false) return false
+    navigate()
+    return true
+  } catch { return false }
+}
+
 export async function signOutAndReturn(client) {
   const { error } = await client.auth.signOut()
   if (error) return { ok: false, error }
@@ -39,9 +48,21 @@ export async function signOutAndReturn(client) {
 
 // Client entry guard improves routing and UX. Backend RLS must independently
 // enforce the same organization, entitlement and user boundaries.
+// 0013 is authoritative for product entry. Site and action checks stay server-side.
+export async function assignedModules(client, organizationId, modules) {
+  const results = await Promise.all(modules.filter(row => row.status === 'active').map(async row => {
+    const {data,error} = await client.rpc('has_assigned_module', {
+      target_organization_id: organizationId, target_module_key: row.key,
+    })
+    if (error) throw error
+    return data === true ? {...row,organizationId,accessSource:'server'} : null
+  }))
+  return results.filter(Boolean)
+}
+
 export async function resolveFleetSession(client, moduleKey, requestedOrganizationId, options = {}) {
   const assignmentMode = options.assignmentMode ?? 'compatibility'
-  if (assignmentMode !== 'compatibility' && assignmentMode !== 'explicit') {
+  if (assignmentMode !== 'compatibility' && assignmentMode !== 'explicit' && assignmentMode !== 'server') {
     throw new TypeError('Unknown Deep Site assignment mode')
   }
   const { data: userData, error: userError } = await client.auth.getUser()
@@ -60,6 +81,19 @@ export async function resolveFleetSession(client, moduleKey, requestedOrganizati
   const organization = selectActiveOrganization(
     organizations, requestedOrganizationId, storedId)
   if (!organization) return { state: 'no_organization', user, organizations }
+
+  if (assignmentMode === 'server') {
+    try {
+      const {data,error} = await client.from('platform_modules')
+        .select('key,name,description,route,status,sort_order').order('sort_order')
+      if (error) throw error
+      const modules = await assignedModules(client,organization.id,data || [])
+      const module = modules.find(row => row.key === moduleKey)
+      if (!module) return { state:'forbidden', user, organization, organizations }
+      storeOrganizationId(user.id,organization.id)
+      return { state:'authorized', user, organization, organizations, module, modules }
+    } catch (error) { return { state:'error', user, organization, organizations, error } }
+  }
 
   const userAccessQuery = assignmentMode === 'explicit'
     ? client.from('organization_user_module_assignments')

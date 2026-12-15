@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isArtifactReference } from './contracts.js'
 import { moduleUrl, platformHomeUrl } from './navigation.js'
 import { calendarEventOccursOnDay, calendarEventOverlapsMonth,
   canDraftJournalFromMessage, createFleetEvent, fleetArtifactLabel, fleetArtifactUrl,
-  fleetTargetUrl, loadFleetConversation, loadFleetSnapshot, makeMessageToAppAction,
+  snapshotReader, fleetTargetUrl, loadFleetConversation, loadFleetSnapshot, makeMessageToAppAction,
   markFleetAttentionRead, markFleetMessageRead, sendFleetMessage,
   setFleetReminderState } from './fleet-data.js'
 import './FleetOverlay.css'
@@ -40,6 +40,8 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
   const [snapshot, setSnapshot] = useState(empty)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [activityError, setActivityError] = useState('')
+  const [conversationError, setConversationError] = useState('')
   const [busy, setBusy] = useState(false)
   const [recipientId, setRecipientId] = useState('')
   const [conversation, setConversation] = useState([])
@@ -55,22 +57,24 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
   const [calendarMonth, setCalendarMonth] = useState(() => localDay(new Date()).slice(0, 7))
   const [selectedDay, setSelectedDay] = useState(() => localDay(new Date()))
 
+  const refreshRef = useRef(null)
   useEffect(() => {
     if (!organization?.id || !user?.id) return undefined
-    let live = true
-    const reload = () => {
-      if (document.hidden) return
-      loadFleetSnapshot(client, organization.id, calendarMonth).then(data => {
-        if (live) { setSnapshot(data); setError(''); setLoading(false) }
-      }).catch(cause => {
-        if (live) { setError(cause.message || 'Fleet data could not be loaded.'); setLoading(false) }
-      })
+    const reader = snapshotReader(
+      () => loadFleetSnapshot(client, organization.id, calendarMonth),
+      data => { setSnapshot(data); setActivityError('') },
+      cause => setActivityError(cause.message || 'Fleet activity unavailable. Counts may be stale.'),
+      () => setLoading(false))
+    const reload = force => {
+      if (!document.hidden || force === true) return reader.read(force === true)
     }
+    refreshRef.current = reload
     reload()
     const timer = window.setInterval(reload, 60000)
     document.addEventListener('visibilitychange', reload)
     return () => {
-      live = false
+      reader.close()
+      refreshRef.current = null
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', reload)
     }
@@ -90,9 +94,9 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
     if (!recipientId || !organization?.id || !user?.id) return undefined
     let live = true
     loadFleetConversation(client, organization.id, user.id, recipientId)
-      .then(rows => { if (live) { setConversation(rows); setConversationLoading(false) } })
+      .then(rows => { if (live) { setConversationError(''); setConversation(rows); setConversationLoading(false) } })
       .catch(cause => {
-        if (live) { setError(cause.message || 'Conversation could not be loaded.');
+        if (live) { setConversationError(cause.message || 'Conversation could not be loaded.');
           setConversationLoading(false) }
       })
     return () => { live = false }
@@ -112,7 +116,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
     currentArtifact.organizationId === organization?.id)
 
   async function refresh() {
-    setSnapshot(await loadFleetSnapshot(client, organization.id, calendarMonth))
+    await refreshRef.current?.(true)
   }
 
   async function perform(action) {
@@ -171,6 +175,10 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
             onClick={() => setView(tab)}>{tab === 'attention' ? 'Updates' : tab}</button>)}
       </nav>
       <div className="fleet-content">
+        {activityError && <p role="alert" className="fleet-error">{activityError}
+          <button type="button" onClick={()=>void refresh()}>Retry activity</button></p>}
+        {conversationError && recipientId && view==='messages' &&
+          <p role="alert" className="fleet-error">{conversationError}</p>}
         {error && <p role="alert" className="fleet-error">{error}</p>}
         {loading && <p role="status">Loading fleet activity…</p>}
         {view === 'home' && <>
@@ -303,7 +311,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
                     setFleetReminderState(client, event.id, 'dismiss'))}>Dismiss</button>
                 </div>}
             </article>)}</div>
-          <h3>Upcoming this month</h3>
+          <h3>Events in selected month</h3>
           <div className="fleet-list">{monthlyEvents.length === 0 && <p>No events this month.</p>}
             {monthlyEvents.map(event => <article key={event.id} className="fleet-item">
               <small>{when(event.start_at)} · {event.source_module} · {event.visibility}</small>
@@ -349,7 +357,12 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
           <p>{user?.email}</p>
           <p>Organization: {organization?.name}</p>
           <p>Role: {organization?.role || 'member'}</p>
-          <button type="button" onClick={() => void onSignOut?.()}>Sign out</button>
+          <button type="button" onClick={async () => {
+            try {
+              const result = await onSignOut?.()
+              if (result?.error || result?.ok === false) throw Error()
+            } catch { setError('Could not sign out. Please retry.') }
+          }}>Sign out</button>
         </>}
       </div>
     </div>}
