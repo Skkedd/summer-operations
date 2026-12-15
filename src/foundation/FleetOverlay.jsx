@@ -61,7 +61,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
   useEffect(() => {
     if (!organization?.id || !user?.id) return undefined
     const reader = snapshotReader(
-      () => loadFleetSnapshot(client, organization.id, calendarMonth),
+      () => loadFleetSnapshot(client, organization.id, calendarMonth, !open),
       data => { setSnapshot(data); setActivityError('') },
       cause => setActivityError(cause.message || 'Fleet activity unavailable. Counts may be stale.'),
       () => setLoading(false))
@@ -87,11 +87,10 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open])
 
-  const unreadMessages = snapshot.messages.filter(message =>
-    message.recipient_id === user?.id && !message.read_at).length
-  const unreadAttention = snapshot.attention.filter(item => !item.read_at).length
+  const unreadMessages = snapshot.totals?.messages ?? 0
+  const unreadAttention = snapshot.totals?.attention ?? 0
   useEffect(() => {
-    if (!recipientId || !organization?.id || !user?.id) return undefined
+    if (!open || !recipientId || !organization?.id || !user?.id) return undefined
     let live = true
     loadFleetConversation(client, organization.id, user.id, recipientId)
       .then(rows => { if (live) { setConversationError(''); setConversation(rows); setConversationLoading(false) } })
@@ -100,12 +99,10 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
           setConversationLoading(false) }
       })
     return () => { live = false }
-  }, [client, organization?.id, user?.id, recipientId, snapshot.messages])
+  }, [client, organization?.id, user?.id, recipientId, snapshot.messages, open])
   const dueReminders = snapshot.events.filter(event => event.kind === 'reminder' &&
-    !event.completed_at && !event.dismissed_at && new Date(event.start_at) <= new Date())
-  const pendingCount = unreadAttention + dueReminders.filter(reminder =>
-    !snapshot.attention.some(item => !item.read_at && item.kind === 'reminder_due' &&
-      item.source_id === reminder.id)).length
+    event.owner_id === user?.id && !event.completed_at && !event.dismissed_at && new Date(event.start_at) <= new Date())
+  const pendingCount = snapshot.totals?.pending ?? 0
   const monthlyEvents = snapshot.events.filter(event =>
     calendarEventOverlapsMonth(event, calendarMonth))
   const [year, month] = calendarMonth.split('-').map(Number)
@@ -191,7 +188,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
           <div className="fleet-summary">
             <button type="button" onClick={() => setView('messages')}>{unreadMessages} unread messages</button>
             <button type="button" onClick={() => setView('attention')}>{unreadAttention} new updates</button>
-            <button type="button" onClick={() => setView('calendar')}>{snapshot.events.length} calendar items · {dueReminders.length} due</button>
+            <button type="button" onClick={() => setView('calendar')}>{snapshot.events.length} calendar items · {snapshot.totals?.due ?? 0} due</button>
           </div>
           <h3>Current artifact</h3>
           <p>{canAttach ? currentArtifact.title : 'No shareable artifact on this screen.'}</p>
@@ -214,6 +211,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
             {conversationLoading && <p role="status">Loading conversation…</p>}
             {recipientId && !conversationLoading && conversation.length === 0 && <p>No messages yet.</p>}
             {conversation.length === 100 && <small>Showing the latest 100 messages.</small>}
+            {conversation.length === 100 && <p>Showing the latest 100 messages.</p>}
             {conversation.map(message => <article key={message.id} className="fleet-item">
               <small>{message.sender_id === user.id ? 'You' : 'Colleague'} · {when(message.created_at)}</small>
               <p>{message.body}</p>
@@ -304,7 +302,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
               {fleetTargetUrl(event.target_path) &&
                 <a href={fleetTargetUrl(event.target_path)}>Open source</a>}
               {event.kind === 'reminder' && event.owner_id === user?.id &&
-                !event.completed_at && !event.dismissed_at && <div className="fleet-reminder-actions">
+                event.owner_id === user?.id && !event.completed_at && !event.dismissed_at && <div className="fleet-reminder-actions">
                   <button type="button" disabled={busy} onClick={() => void perform(() =>
                     setFleetReminderState(client, event.id, 'complete'))}>Complete</button>
                   <button type="button" disabled={busy} onClick={() => void perform(() =>
@@ -321,7 +319,7 @@ export function FleetOverlay({ client, organization, user, modules = [], onSignO
               {fleetTargetUrl(event.target_path) &&
                 <a href={fleetTargetUrl(event.target_path)}>Open source</a>}
               {event.kind === 'reminder' && event.owner_id === user?.id &&
-                !event.completed_at && !event.dismissed_at && <div className="fleet-reminder-actions">
+                event.owner_id === user?.id && !event.completed_at && !event.dismissed_at && <div className="fleet-reminder-actions">
                   <button type="button" disabled={busy} onClick={() => void perform(() =>
                     setFleetReminderState(client, event.id, 'complete'))}>Complete</button>
                   <button type="button" disabled={busy} onClick={() => void perform(() =>

@@ -273,7 +273,8 @@ export interface FleetCalendarRow {
 }
 export interface FleetRecipient { user_id: UserId; email: string }
 export function loadFleetSnapshot(client: unknown, organizationId: OrganizationId,
-  calendarMonth?: string | null): Promise<{
+  calendarMonth?: string | null, summaryOnly?: boolean): Promise<{
+  totals: { messages: number; due: number; attention: number; pending: number }
   messages: FleetMessageRow[]
   attention: FleetAttentionRow[]
   events: FleetCalendarRow[]

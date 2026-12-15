@@ -82,7 +82,7 @@ export async function allPages(query) {
   }
 }
 
-export async function loadFleetSnapshot(client, organizationId, calendarMonth = null) {
+export async function loadFleetSnapshot(client, organizationId, calendarMonth = null, summaryOnly = false) {
   requireOrganization(organizationId)
   const month = calendarMonth || (() => {
     const today = new Date()
@@ -97,7 +97,9 @@ export async function loadFleetSnapshot(client, organizationId, calendarMonth = 
   unwrap(await client.rpc('refresh_due_fleet_reminder_attention', {
     p_organization_id: organizationId,
   }))
-  const [messages, attention, events, reminders, recipients] = await Promise.all([
+  const summary = client.rpc('fleet_activity_totals', { p_organization_id: organizationId })
+  const [messages, attention, events, reminders, recipients, result] = summaryOnly
+    ? [null, null, null, null, null, await summary] : await Promise.all([
     allPages(() => client.from('fleet_messages').select('id,organization_id,sender_id,recipient_id,body,artifact_ref,created_at,read_at')
       .eq('organization_id', organizationId).order('created_at', { ascending: false })),
     allPages(() => client.from('fleet_attention').select('id,source_module,kind,source_id,title,target_path,artifact_ref,created_at,read_at')
@@ -111,13 +113,20 @@ export async function loadFleetSnapshot(client, organizationId, calendarMonth = 
       .is('completed_at', null).is('dismissed_at', null)
       .order('start_at', { ascending: true })),
     client.rpc('fleet_list_recipients', { p_organization_id: organizationId }),
+    summary,
   ])
+  const totals = unwrap(result)
+  if (!['messages', 'attention', 'due', 'pending'].every(key =>
+    Number.isSafeInteger(totals?.[key]) && totals[key] >= 0)) {
+    throw new Error('Activity totals unavailable')
+  }
+  if (summaryOnly) return { totals, messages: [], attention: [], events: [], recipients: [] }
   const eventRows = (unwrap(events) || []).filter(row => row.kind !== 'reminder' ||
     (!row.completed_at && !row.dismissed_at))
   const reminderRows = unwrap(reminders) || []
   const visibleEvents = [...new Map([...eventRows, ...reminderRows].map(row => [row.id, row])).values()]
     .sort((a, b) => a.start_at.localeCompare(b.start_at))
-  return { messages: unwrap(messages) || [], attention: unwrap(attention) || [],
+  return { totals, messages: unwrap(messages) || [], attention: unwrap(attention) || [],
     events: visibleEvents, recipients: unwrap(recipients) || [] }
 }
 
@@ -156,7 +165,7 @@ export async function loadFleetConversation(client, organizationId, userId, coll
   const rows = unwrap(await client.from('fleet_messages')
     .select('id,organization_id,sender_id,recipient_id,body,artifact_ref,created_at,read_at')
     .eq('organization_id', organizationId).or(pair)
-    .order('created_at', { ascending: false }).limit(100)) || []
+    .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(100)) || []
   return rows.reverse()
 }
 
